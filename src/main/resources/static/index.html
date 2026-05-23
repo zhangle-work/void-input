@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>极速语音输入法 (Web Client)</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            background-color: #f5f7f9;
+            margin: 0;
+            padding: 40px 20px;
+        }
+        .container {
+            width: 100%;
+            max-width: 600px;
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.05);
+            padding: 20px;
+            box-sizing: border-box;
+        }
+        h2 { text-align: center; color: #333; }
+        
+        .output-box {
+            width: 100%;
+            height: 200px;
+            border: 1px solid #dfe1e5;
+            border-radius: 8px;
+            padding: 15px;
+            font-size: 18px;
+            line-height: 1.5;
+            color: #333;
+            box-sizing: border-box;
+            background: #fafafa;
+            overflow-y: auto;
+            resize: vertical;
+            margin-bottom: 20px;
+        }
+        .partial-text {
+            color: #999;
+        }
+
+        .controls {
+            display: flex;
+            justify-content: center;
+            gap: 15px;
+        }
+        
+        button {
+            padding: 12px 24px;
+            font-size: 16px;
+            border: none;
+            border-radius: 25px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s ease;
+        }
+        
+        .btn-record {
+            background-color: #e0e0e0;
+            color: #333;
+        }
+        
+        .btn-record.recording {
+            background-color: #f44336;
+            color: white;
+            box-shadow: 0 0 10px rgba(244, 67, 54, 0.5);
+            animation: pulse 1.5s infinite;
+        }
+        
+        .btn-copy {
+            background-color: #4CAF50;
+            color: white;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(1); }
+            50% { transform: scale(1.05); }
+            100% { transform: scale(1); }
+        }
+
+        .status {
+            text-align: center;
+            margin-top: 15px;
+            font-size: 14px;
+            color: #666;
+        }
+        
+        /* 屏蔽复制成功动画 */
+        .toast {
+            visibility: hidden;
+            min-width: 250px;
+            background-color: #333;
+            color: #fff;
+            text-align: center;
+            border-radius: 2px;
+            padding: 16px;
+            position: fixed;
+            z-index: 1;
+            left: 50%;
+            bottom: 30px;
+            transform: translateX(-50%);
+            margin-bottom: 30px;
+            opacity: 0;
+            transition: opacity 0.5s, visibility 0.5s;
+        }
+        .toast.show {
+            visibility: visible;
+            opacity: 1;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>🎙️ 极速语音输入法</h2>
+    
+    <textarea class="output-box" id="result-box" placeholder="说出任何你想打字的内容..."></textarea>
+    
+    <div class="controls">
+        <button class="btn-record" id="record-btn">按住开始讲话</button>
+        <button class="btn-copy" id="copy-btn">一键复制全部文本</button>
+    </div>
+    
+    <div class="status" id="ws-status">网络断开连接...</div>
+</div>
+
+<div id="toast" class="toast">复制成功!</div>
+
+<script>
+    const recordBtn = document.getElementById('record-btn');
+    const copyBtn = document.getElementById('copy-btn');
+    const resultBox = document.getElementById('result-box');
+    const statusText = document.getElementById('ws-status');
+    const toast = document.getElementById('toast');
+
+    let ws = null;
+    let audioContext = null;
+    let processor = null;
+    let localStream = null;
+    
+    let isRecording = false;
+    let finalSentence = ""; // 已经确认的整句内容
+
+    function initWebSocket() {
+        const protocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
+        // 连接后端的 websocket 路径
+        ws = new WebSocket(protocol + window.location.host + '/audio_stream');
+        
+        ws.onopen = () => {
+            statusText.textContent = "后端引擎连接成功 · 就绪";
+            statusText.style.color = "#4CAF50";
+        };
+        
+        ws.onmessage = (event) => {
+            const res = JSON.parse(event.data);
+            if (res.type === 'final') {
+                if (res.text) {
+                    finalSentence += res.text;
+                    resultBox.value = finalSentence; // 更新输入框为确定的文本
+                }
+            } else if (res.type === 'partial') {
+                // 实时更新临时文本产生打字机感受
+                if (res.text) {
+                    resultBox.value = finalSentence + (finalSentence ? "，" : "") + res.text + "...";
+                }
+            }
+        };
+        
+        ws.onclose = () => {
+            statusText.textContent = "服务端断开，正在尝试重连...";
+            statusText.style.color = "#f44336";
+            setTimeout(initWebSocket, 3000);
+        };
+    }
+
+    async function startRecording() {
+        if (!ws || ws.readyState !== WebSocket.OPEN) {
+            alert("语音转写引擎尚未就绪!");
+            return;
+        }
+
+        try {
+            audioContext = new (window.AudioContext || window.webkitAudioContext)({
+                sampleRate: 16000 // Vosk建议 16kHz
+            });
+
+            // 获取麦克风权限
+            localStream = await navigator.mediaDevices.getUserMedia({ 
+                audio: {
+                    channelCount: 1, // 单声道
+                    sampleRate: 16000
+                } 
+            });
+
+            const source = audioContext.createMediaStreamSource(localStream);
+            processor = audioContext.createScriptProcessor(4096, 1, 1);
+            
+            processor.onaudioprocess = (e) => {
+                if (!isRecording) return;
+                
+                // 将 Float32 音频数据转为 Int16 PCM 数据以便后端Vosk消化
+                const inputData = e.inputBuffer.getChannelData(0);
+                const pcm16 = new Int16Array(inputData.length);
+                for (let i = 0; i < inputData.length; i++) {
+                    let s = Math.max(-1, Math.min(1, inputData[i]));
+                    pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                }
+                
+                // 通过 WebSocket 传输二进制音频给后端
+                if (ws.readyState === WebSocket.OPEN) {
+                    ws.send(pcm16.buffer);
+                }
+            };
+            
+            source.connect(processor);
+            processor.connect(audioContext.destination);
+
+            isRecording = true;
+            recordBtn.classList.add('recording');
+            recordBtn.textContent = '松开结束讲话';
+
+        } catch (err) {
+            console.error(err);
+            alert("无法访问麦克风请检查权限!");
+        }
+    }
+
+    function stopRecording() {
+        if (!isRecording) return;
+        isRecording = false;
+        
+        recordBtn.classList.remove('recording');
+        recordBtn.textContent = '按住开始讲话';
+
+        if (processor) {
+            processor.disconnect();
+            processor.onaudioprocess = null;
+        }
+        if (localStream) {
+            localStream.getTracks().forEach(t => t.stop());
+        }
+        if (audioContext) {
+            audioContext.close();
+        }
+        
+        // 当一次讲话结束时，如果文本框最后有我们加的残缺片段提示(...)，其实最好还是等后端最后一次final推送
+        // 此处为了体验连贯没有特殊去掉。因为结束发送音频流后，后端识别引擎会安静。
+    }
+
+    // 事件绑定 (PC: Mousedown/Mouseup, 移动端: Touchstart/Touchend)
+    recordBtn.addEventListener('mousedown', startRecording);
+    recordBtn.addEventListener('mouseup', stopRecording);
+    recordBtn.addEventListener('mouseleave', stopRecording); // 鼠标移走也当做结束
+    
+    recordBtn.addEventListener('touchstart', (e) => { e.preventDefault(); startRecording(); });
+    recordBtn.addEventListener('touchend', (e) => { e.preventDefault(); stopRecording(); });
+    recordBtn.addEventListener('touchcancel', (e) => { e.preventDefault(); stopRecording(); });
+
+    // 一键复制
+    copyBtn.addEventListener('click', () => {
+        resultBox.select();
+        document.execCommand('copy');
+        
+        toast.className = "toast show";
+        setTimeout(() => toast.className = toast.className.replace("show", ""), 2000);
+    });
+
+    // 初始化长连接
+    initWebSocket();
+</script>
+
+</body>
+</html>

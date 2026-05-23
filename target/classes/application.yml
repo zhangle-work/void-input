@@ -1,0 +1,28 @@
+spring:
+  datasource:
+    # 默认使用 H2 内存数据库 (免安装开发测试更方便)
+    url: jdbc:h2:mem:voicedb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: 
+    # 如果想切换到 MySQL，可以注释掉上面 H2 的配置，打开下面的 MySQL 配置：
+    # url: jdbc:mysql://127.0.0.1:3306/voicedb?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai
+    # driver-class-name: com.mysql.cj.jdbc.Driver
+    # username: root
+    # password: your_password
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    # MySQL 请将方言改为 org.hibernate.dialect.MySQL8Dialect
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+
+server:
+  port: 8080
